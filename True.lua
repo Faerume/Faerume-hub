@@ -1,5 +1,5 @@
--- language: Luau, file: attach_to_existing_gui_arceus.lua, runtime: Roblox Luau (Mobile Executor / Arceus X), target: Adopt Me Christmas (Existing ScreenGui/Frame)
--- *Tunes GUI hitboxes, environment fallbacks, prompt triggers, and scan pacing for mobile executors like Arceus X*
+-- language: Luau, file: True.lua, runtime: Roblox Luau (Mobile Executor / NEO / Arceus X), target: Adopt Me Christmas (Existing ScreenGui/Frame)
+-- *Fixes truncated EOF syntax error, mounts toggles into an existing or fallback PlayerGui container, and runs separated loops*
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -240,4 +240,83 @@ local function findMimicTarget(origin: Vector3): BasePart?
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Model") or obj:IsA("BasePart") then
 			local lower = obj.Name:lower()
-			if lower:find("mimic", 1,
+			if lower:find("mimic", 1, true) or lower:find("mistletoe", 1, true) then
+				local part = getPart(obj)
+				if part and isActive(part) and (part.Position - origin).Magnitude <= HUB.MaxReachDistance then
+					return part
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local host = mountHost()
+
+makeToggle(host, 1, "Autofarm Gingerbreads", function(v)
+	HUB.AutofarmGingerbread = v
+end)
+
+makeToggle(host, 2, "Auto Win Mistletoe Mimics", function(v)
+	HUB.AutoWinMimics = v
+end)
+
+RunService.Stepped:Connect(function()
+	if not (HUB.AutofarmGingerbread or HUB.AutoWinMimics) then
+		return
+	end
+	local char = LocalPlayer.Character
+	if not char then
+		return
+	end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.CanCollide then
+			part.CanCollide = false
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if HUB.AutofarmGingerbread and not HUB.AutoWinMimics then
+			local _, root = getRig()
+			if root then
+				local nodes = scanGingerbreads(root.Position)
+				for _, node in ipairs(nodes) do
+					if not HUB.AutofarmGingerbread or HUB.AutoWinMimics then
+						break
+					end
+					if isActive(node) then
+						moveTo(node.Position, 2.2)
+						touchPrompt(node)
+						task.wait(HUB.TpDelay)
+					end
+				end
+			end
+		end
+		task.wait(HUB.ScanInterval)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if HUB.AutoWinMimics then
+			local char, root = getRig()
+			if char and root then
+				local target = findMimicTarget(root.Position)
+				if target then
+					moveTo(target.Position, 2.0)
+					touchPrompt(target)
+					local tool = char:FindFirstChildWhichIsA("Tool")
+					if tool then
+						pcall(function()
+							tool:Activate()
+						end)
+					end
+					task.wait(0.18)
+				end
+			end
+		end
+		task.wait(0.35)
+	end
+end)
