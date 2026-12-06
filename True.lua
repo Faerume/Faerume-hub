@@ -1,204 +1,182 @@
--- language: Luau, file: faerume_hub_instatp.lua, runtime: Arceus X / Mobile & Desktop Executors, target: Adopt Me Christmas Update 2026 (Mistletoe Mimics)
--- *Fixes StatusBar.Parent typo so both toggle cards render cleanly; keeps instant CFrame teleport + noclip for Gingerbread Autofarm & Mistletoe Mimics*
+-- language: Luau, file: attach_to_existing_gui.lua, runtime: Roblox Luau (Client / Existing GUI), target: Adopt Me Christmas 2026 (Existing ScreenGui/Frame)
+-- *Mounts Auto Win Mistletoe Mimics and Autofarm Gingerbreads buttons inside an existing GUI container instead of executor CoreGui*
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 
-getgenv().FaerumeHub = {
-    AutofarmGingerbread = false,
-    AutoWinMimics = false,
-    ScanInterval = 0.75,
-    TpDelay = 0.14
+getgenv().FaerumeHub = getgenv().FaerumeHub or {
+	AutofarmGingerbread = false,
+	AutoWinMimics = false,
+	ScanInterval = 0.75,
+	TpDelay = 0.14
 }
 
-local function getGuiParent()
-    local ok, parent = pcall(function()
-        if gethui then return gethui() end
-        return CoreGui
-    end)
-    if ok and parent then return parent end
-    return LocalPlayer:WaitForChild("PlayerGui")
+-- Locate an existing Frame/ScreenGui in PlayerGui (or create a clean container inside PlayerGui if none is named)
+local function resolveTargetContainer()
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui:IsA("ScreenGui") and gui.Name ~= "FaerumeHubWinter2026" then
+			local main = gui:FindFirstChild("MainFrame") or gui:FindFirstChild("Frame") or gui:FindFirstChildWhichIsA("Frame")
+			if main then
+				return main
+			end
+		end
+	end
+
+	local fallbackGui = playerGui:FindFirstChild("FaerumeCustomGUI")
+	if not fallbackGui then
+		fallbackGui = Instance.new("ScreenGui")
+		fallbackGui.Name = "FaerumeCustomGUI"
+		fallbackGui.ResetOnSpawn = false
+		fallbackGui.Parent = playerGui
+	end
+
+	local host = fallbackGui:FindFirstChild("ButtonsHost")
+	if not host then
+		host = Instance.new("Frame")
+		host.Name = "ButtonsHost"
+		host.Size = UDim2.new(0, 320, 0, 110)
+		host.Position = UDim2.new(0.5, -160, 0.5, -55)
+		host.BackgroundColor3 = Color3.fromRGB(24, 27, 32)
+		host.BorderSizePixel = 0
+		host.Parent = fallbackGui
+	end
+	return host
 end
 
-local parentContainer = getGuiParent()
-for _, name in ipairs({"DuskShineWinter2026", "FaerumeHubWinter2026"}) do
-    local old = parentContainer:FindFirstChild(name)
-    if old then old:Destroy() end
+local function createButton(parent, yPos, textOff, textOn, onToggle)
+	local button = Instance.new("TextButton")
+	button.Name = textOff:gsub("%s+", "_")
+	button.Size = UDim2.new(1, -16, 0, 42)
+	button.Position = UDim2.new(0, 8, 0, yPos)
+	button.BackgroundColor3 = Color3.fromRGB(52, 58, 68)
+	button.TextColor3 = Color3.fromRGB(240, 244, 250)
+	button.Font = Enum.Font.GothamBold
+	button.TextSize = 13
+	button.Text = textOff .. " [OFF]"
+	button.Parent = parent
+
+	local active = false
+	button.MouseButton1Click:Connect(function()
+		active = not active
+		button.Text = (active and textOn .. " [ON]" or textOff .. " [OFF]")
+		button.BackgroundColor3 = active and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(52, 58, 68)
+		onToggle(active)
+	end)
+	return button
 end
 
--- ==========================================
--- UI CONSTRUCTION (Faerume Hub)
--- ==========================================
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "FaerumeHubWinter2026"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = parentContainer
-
-local MainFrame = Instance.new("Frame")
-MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 420, 0, 275)
-MainFrame.Position = UDim2.new(0.5, -210, 0.5, -137)
-MainFrame.BackgroundColor3 = Color3.fromRGB(24, 27, 32)
-MainFrame.BorderSizePixel = 0
-MainFrame.Active = true
-MainFrame.Draggable = true
-MainFrame.Parent = ScreenGui
-
-local MainCorner = Instance.new("UICorner")
-MainCorner.CornerRadius = UDim.new(0, 14)
-MainCorner.Parent = MainFrame
-
-local MainStroke = Instance.new("UIStroke")
-MainStroke.Color = Color3.fromRGB(48, 53, 62)
-MainStroke.Thickness = 1.5
-MainStroke.Parent = MainFrame
-
-local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 42)
-TopBar.BackgroundTransparency = 1
-TopBar.Parent = MainFrame
-
-local dotColors = {
-    Color3.fromRGB(255, 95, 86),
-    Color3.fromRGB(255, 189, 46),
-    Color3.fromRGB(39, 201, 63)
-}
-for i, col in ipairs(dotColors) do
-    local dot = Instance.new("Frame")
-    dot.Size = UDim2.new(0, 10, 0, 10)
-    dot.Position = UDim2.new(0, 14 + (i - 1) * 16, 0.5, -5)
-    dot.BackgroundColor3 = col
-    dot.BorderSizePixel = 0
-    dot.Parent = TopBar
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(1, 0)
-    c.Parent = dot
+local function getCharParts()
+	local char = LocalPlayer.Character
+	if not char then return nil, nil, nil end
+	return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
 end
 
-local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(0, 185, 1, 0)
-TitleLabel.Position = UDim2.new(0, 68, 0, 0)
-TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "faerume hub"
-TitleLabel.TextColor3 = Color3.fromRGB(235, 238, 245)
-TitleLabel.Font = Enum.Font.GothamBold
-TitleLabel.TextSize = 15
-TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Parent = TopBar
+local function instaTp(targetPos, yOffset)
+	local char, root, hum = getCharParts()
+	if not char or not root then return end
+	local finalPos = Vector3.new(targetPos.X, targetPos.Y + (yOffset or 2.2), targetPos.Z)
+	pcall(function()
+		if hum and hum.Sit then hum.Sit = false end
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		char:PivotTo(CFrame.new(finalPos))
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
 
-local EventBadge = Instance.new("TextLabel")
-EventBadge.Size = UDim2.new(0, 120, 0, 22)
-EventBadge.Position = UDim2.new(1, -134, 0.5, -11)
-EventBadge.BackgroundColor3 = Color3.fromRGB(20, 52, 42)
-EventBadge.Text = "winter 2026 event"
-EventBadge.TextColor3 = Color3.fromRGB(52, 211, 153)
-EventBadge.Font = Enum.Font.GothamBold
-EventBadge.TextSize = 11
-EventBadge.Parent = TopBar
-local BadgeCorner = Instance.new("UICorner")
-BadgeCorner.CornerRadius = UDim.new(0, 6)
-BadgeCorner.Parent = EventBadge
+local hostFrame = resolveTargetContainer()
 
-local StatusBar = Instance.new("Frame")
-StatusBar.Size = UDim2.new(1, -28, 0, 32)
-StatusBar.Position = UDim2.new(0, 14, 0, 46)
-StatusBar.BackgroundColor3 = Color3.fromRGB(30, 34, 41)
-StatusBar.BorderSizePixel = 0
-StatusBar.Parent = MainFrame
-local StatusCorner = Instance.new("UICorner")
-StatusCorner.CornerRadius = UDim.new(0, 8)
-StatusCorner.Parent = StatusBar
+createButton(hostFrame, 8, "Autofarm Gingerbreads", "Autofarm Gingerbreads", function(state)
+	getgenv().FaerumeHub.AutofarmGingerbread = state
+end)
 
-local StatusDot = Instance.new("Frame")
-StatusDot.Size = UDim2.new(0, 8, 0, 8)
-StatusDot.Position = UDim2.new(0, 12, 0.5, -4)
-StatusDot.BackgroundColor3 = Color3.fromRGB(52, 211, 153)
-StatusDot.BorderSizePixel = 0
-StatusDot.Parent = StatusBar
-local SDotCorner = Instance.new("UICorner")
-SDotCorner.CornerRadius = UDim.new(1, 0)
-SDotCorner.Parent = StatusDot
+createButton(hostFrame, 58, "Auto Win Mistletoe Mimics", "Auto Win Mistletoe Mimics", function(state)
+	getgenv().FaerumeHub.AutoWinMimics = state
+end)
 
-local StatusText = Instance.new("TextLabel")
-StatusText.Size = UDim2.new(1, -32, 1, 0)
-StatusText.Position = UDim2.new(0, 28, 0, 0)
-StatusText.BackgroundTransparency = 1
-StatusText.Text = "scheduler: idle"
-StatusText.TextColor3 = Color3.fromRGB(190, 198, 210)
-StatusText.Font = Enum.Font.GothamMedium
-StatusText.TextSize = 12
-StatusText.TextXAlignment = Enum.TextXAlignment.Left
-StatusText.Parent = StatusBar
+RunService.Stepped:Connect(function()
+	if not (getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics) then return end
+	pcall(function()
+		local char = LocalPlayer.Character
+		if char then
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					part.CanCollide = false
+				end
+			end
+		end
+	end)
+end)
 
-local function createToggleCard(posY, tagText, tagBg, tagFg, titleText, descText, callback)
-    local Card = Instance.new("Frame")
-    Card.Size = UDim2.new(1, -28, 0, 82)
-    Card.Position = UDim2.new(0, 14, 0, posY)
-    Card.BackgroundColor3 = Color3.fromRGB(30, 34, 41)
-    Card.BorderSizePixel = 0
-    Card.Parent = MainFrame
+task.spawn(function()
+	while true do
+		if getgenv().FaerumeHub.AutofarmGingerbread and not getgenv().FaerumeHub.AutoWinMimics then
+			local _, root = getCharParts()
+			local nodes = {}
+			pcall(function()
+				for _, obj in ipairs(workspace:GetDescendants()) do
+					if obj:IsA("BasePart") or obj:IsA("Model") then
+						local n = obj.Name:lower()
+						if n:find("gingerbread") or n:find("ginger") or n:find("treat") then
+							local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
+							if p and p:IsA("BasePart") and p.Parent and p.Transparency < 0.95 then
+								table.insert(nodes, p)
+							end
+						end
+					end
+				end
+			end)
+			if root and #nodes > 0 then
+				table.sort(nodes, function(a, b)
+					return (root.Position - a.Position).Magnitude < (root.Position - b.Position).Magnitude
+				end)
+				for _, node in ipairs(nodes) do
+					if not getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics then break end
+					if node and node.Parent and node.Transparency < 0.95 then
+						instaTp(node.Position, 2.2)
+						task.wait(getgenv().FaerumeHub.TpDelay)
+					end
+				end
+			end
+		end
+		task.wait(getgenv().FaerumeHub.ScanInterval)
+	end
+end)
 
-    local CardCorner = Instance.new("UICorner")
-    CardCorner.CornerRadius = UDim.new(0, 10)
-    CardCorner.Parent = Card
-
-    local CardStroke = Instance.new("UIStroke")
-    CardStroke.Color = Color3.fromRGB(45, 50, 58)
-    CardStroke.Thickness = 1
-    CardStroke.Parent = Card
-
-    local Tag = Instance.new("TextLabel")
-    Tag.Size = UDim2.new(0, 96, 0, 18)
-    Tag.Position = UDim2.new(0, 12, 0, 10)
-    Tag.BackgroundColor3 = tagBg
-    Tag.Text = tagText
-    Tag.TextColor3 = tagFg
-    Tag.Font = Enum.Font.GothamBold
-    Tag.TextSize = 10
-    Tag.Parent = Card
-    local TagCorner = Instance.new("UICorner")
-    TagCorner.CornerRadius = UDim.new(0, 5)
-    TagCorner.Parent = Tag
-
-    local CardTitle = Instance.new("TextLabel")
-    CardTitle.Size = UDim2.new(1, -84, 0, 20)
-    CardTitle.Position = UDim2.new(0, 12, 0, 32)
-    CardTitle.BackgroundTransparency = 1
-    CardTitle.Text = titleText
-    CardTitle.TextColor3 = Color3.fromRGB(240, 244, 250)
-    CardTitle.Font = Enum.Font.GothamBold
-    CardTitle.TextSize = 14
-    CardTitle.TextXAlignment = Enum.TextXAlignment.Left
-    CardTitle.Parent = Card
-
-    local CardDesc = Instance.new("TextLabel")
-    CardDesc.Size = UDim2.new(1, -84, 0, 24)
-    CardDesc.Position = UDim2.new(0, 12, 0, 52)
-    CardDesc.BackgroundTransparency = 1
-    CardDesc.Text = descText
-    CardDesc.TextColor3 = Color3.fromRGB(140, 148, 162)
-    CardDesc.Font = Enum.Font.Gotham
-    CardDesc.TextSize = 11
-    CardDesc.TextWrapped = true
-    CardDesc.TextXAlignment = Enum.TextXAlignment.Left
-    CardDesc.Parent = Card
-
-    local ToggleBtn = Instance.new("TextButton")
-    ToggleBtn.Size = UDim2.new(0, 48, 0, 26)
-    ToggleBtn.Position = UDim2.new(1, -60, 0, 12)
-    ToggleBtn.BackgroundColor3 = Color3.fromRGB(52, 58, 68)
-    ToggleBtn.Text = ""
-    ToggleBtn.AutoButtonColor = false
-    ToggleBtn.Parent = Card
-    local BtnCorner = Instance.new("UICorner")
-    BtnCorner.CornerRadius = UDim.new(1, 0)
-    BtnCorner.Parent = ToggleBtn
-
-    local Knob = Instance.new("Frame")
-    Knob.Size = UDim2.new(0, 20, 0, 20)
-    Knob.
+task.spawn(function()
+	while true do
+		if getgenv().FaerumeHub.AutoWinMimics then
+			pcall(function()
+				local char, root = getCharParts()
+				if not char or not root then return end
+				local candyCane = char:FindFirstChildWhichIsA("Tool")
+				if candyCane and candyCane.Name:lower():find("candy") then
+					for _, plr in ipairs(Players:GetPlayers()) do
+						if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+							local tRoot = plr.Character.HumanoidRootPart
+							instaTp(tRoot.Position + tRoot.CFrame.LookVector * -2.5, 1.5)
+							candyCane:Activate()
+							task.wait(0.12)
+						end
+					end
+				else
+					for _, obj in ipairs(workspace:GetDescendants()) do
+						local n = obj.Name:lower()
+						if (n:find("mistletoe") or n:find("mimic") or n:find("toyshop")) and (n:find("ring") or n:find("join") or n:find("queue") or n:find("portal")) then
+							local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
+							if p and p:IsA("BasePart") and (root.Position - p.Position).Magnitude > 8 then
+								instaTp(p.Position, 2.8)
+								break
+							end
+						end
+					end
+				end
+			end)
+		end
+		task.wait(0.3)
+	end
+end)
