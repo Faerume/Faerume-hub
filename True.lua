@@ -1,5 +1,5 @@
--- language: Luau, file: faerume_hub_winter2026.lua, runtime: Arceus X / Mobile & Desktop Executors, target: Adopt Me Christmas Update 2026
--- *Fixes: (1) auto-exits House interior first, (2) locks PlatformStand + zero velocity so noclip never drops you under the map, (3) smooth 26 speed, (4) Faerume Hub UI*
+-- language: Luau, file: faerume_hub_instatp.lua, runtime: Arceus X / Mobile & Desktop Executors, target: Adopt Me Christmas Update 2026 (Mistletoe Mimics)
+-- *Instant CFrame teleport from any position to gingerbread nodes or Mistletoe Mimics ring/targets; zero tween fly, zero velocity, noclip enabled*
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -11,9 +11,8 @@ local LocalPlayer = Players.LocalPlayer
 getgenv().FaerumeHub = {
     AutofarmGingerbread = false,
     AutoWinMimics = false,
-    SkateSpeed = 26,      -- Smooth, natural skating speed (no rubberband or crazy flying)
-    ScanInterval = 1.0,
-    StepDelay = 0.12
+    ScanInterval = 0.75,
+    TpDelay = 0.14
 }
 
 local function getGuiParent()
@@ -113,7 +112,7 @@ StatusBar.BorderSizePixel = 0
 StatusBar.Parent = MainFrame
 local StatusCorner = Instance.new("UICorner")
 StatusCorner.CornerRadius = UDim.new(0, 8)
-StatusCorner.Parent = StatusBar
+StatusBar.Parent = StatusBar
 
 local StatusDot = Instance.new("Frame")
 StatusDot.Size = UDim2.new(0, 8, 0, 8)
@@ -129,7 +128,7 @@ local StatusText = Instance.new("TextLabel")
 StatusText.Size = UDim2.new(1, -32, 1, 0)
 StatusText.Position = UDim2.new(0, 28, 0, 0)
 StatusText.BackgroundTransparency = 1
-StatusText.Text = "scheduler: idle — toggle a module below"
+StatusText.Text = "scheduler: idle"
 StatusText.TextColor3 = Color3.fromRGB(190, 198, 210)
 StatusText.Font = Enum.Font.GothamMedium
 StatusText.TextSize = 12
@@ -227,13 +226,9 @@ createToggleCard(
     Color3.fromRGB(22, 54, 72),
     Color3.fromRGB(56, 189, 248),
     "auto mistletoe mimics",
-    "exits house, teleports to toy store ring, seeker hunt & hider safe-spot.",
+    "insta-tp from anywhere to mistletoe mimics ring, seeker hunt & hider evade.",
     function(enabled)
         getgenv().FaerumeHub.AutoWinMimics = enabled
-        if not enabled then
-            local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-            if hum then hum.PlatformStand = false end
-        end
         StatusText.Text = enabled and "scheduler: mistletoe mimics active" or "scheduler: idle"
     end
 )
@@ -244,151 +239,84 @@ createToggleCard(
     Color3.fromRGB(20, 56, 44),
     Color3.fromRGB(52, 211, 153),
     "autofarm gingerbreads",
-    "exits house to frozen lake, noclip smooth skate across all gingerbreads.",
+    "noclip + insta-tp straight onto lake & dropped gingerbreads.",
     function(enabled)
         getgenv().FaerumeHub.AutofarmGingerbread = enabled
-        if not enabled then
-            local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-            if hum then hum.PlatformStand = false end
-        end
-        StatusText.Text = enabled and "scheduler: farming lake gingerbread..." or "scheduler: idle"
+        StatusText.Text = enabled and "scheduler: autofarm gingerbreads active" or "scheduler: idle"
     end
 )
 
 -- ==========================================
--- MOVEMENT, HOUSE EXIT & ANTI-FALL NOCLIP
+-- INSTANT TELEPORT & NOCLIP ENGINE
 -- ==========================================
-local activeTween = nil
+local lastHouseAttempt = 0
 
 local function getCharParts()
     local char = LocalPlayer.Character
-    if not char then return nil, nil end
-    return char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+    if not char then return nil, nil, nil end
+    return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
 end
 
--- Smooth controlled movement that never falls under the map or bounces
-local function smoothMoveTo(targetCFrame)
-    local root, hum = getCharParts()
-    if not root or not hum then return end
+-- Snap directly to target position with zero flying or momentum
+local function instaTp(targetPos, yOffset)
+    local char, root, hum = getCharParts()
+    if not char or not root then return end
 
-    if activeTween then
-        pcall(function() activeTween:Cancel() end)
-        activeTween = nil
-    end
-
-    -- Keep character upright and slightly above ground surface (+2.5 studs)
-    local safePos = targetCFrame.Position + Vector3.new(0, 2.5, 0)
-    local goalCFrame = CFrame.new(safePos)
-    local dist = (root.Position - safePos).Magnitude
-    if dist < 2 then return end
-
-    -- Instant snap if jumping across zones (>350 studs), otherwise smooth 26 stud/sec skate
-    if dist > 350 then
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.CFrame = goalCFrame
-        task.wait(0.25)
-        return
-    end
-
-    local speed = math.clamp(getgenv().FaerumeHub.SkateSpeed, 16, 40)
-    local duration = math.clamp(dist / speed, 0.12, 12)
-
+    local finalPos = Vector3.new(targetPos.X, targetPos.Y + (yOffset or 2.2), targetPos.Z)
     pcall(function()
-        activeTween = TweenService:Create(
-            root,
-            TweenInfo.new(duration, Enum.EasingStyle.Linear),
-            { CFrame = goalCFrame }
-        )
-        activeTween:Play()
-        activeTween.Completed:Wait()
+        if hum and hum.Sit then
+            hum.Sit = false
+        end
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        char:PivotTo(CFrame.new(finalPos))
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
     end)
 end
 
--- Check if stuck inside House interior and exit to Adoption Island
-local function ensureOnMainMap()
-    local root = getCharParts()
-    if not root then return false end
+-- Non-blocking house check (once every 4s max)
+local function tryExitHouseIfInside()
+    local interiors = workspace:FindFirstChild("HouseInteriors")
+    if not interiors or #interiors:GetChildren() == 0 then return end
+    if os.clock() - lastHouseAttempt < 4 then return end
+    lastHouseAttempt = os.clock()
 
-    -- Check PlayerGui for "Exit Home" button or house interior folder in workspace
-    local inHouse = false
+    StatusText.Text = "scheduler: exiting house..."
+    local _, root = getCharParts()
     pcall(function()
         local pGui = LocalPlayer:FindFirstChild("PlayerGui")
         if pGui then
             for _, v in ipairs(pGui:GetDescendants()) do
-                if v:IsA("TextButton") or v:IsA("TextLabel") then
-                    if v.Visible and v.Text and v.Text:lower():find("exit home") then
-                        inHouse = true
-                        -- Fire button click if mobile executor supports firesignal, else walk to house exit door
-                        if firesignal and v:IsA("TextButton") then
-                            firesignal(v.MouseButton1Click)
+                if v:IsA("TextButton") and v.Visible and v.Text and v.Text:lower():find("exit home") then
+                    if firesignal then
+                        firesignal(v.MouseButton1Click)
+                    elseif getconnections then
+                        for _, conn in ipairs(getconnections(v.MouseButton1Click)) do
+                            if conn.Fire then conn:Fire() end
                         end
                     end
                 end
             end
         end
-    end)
-
-    -- Also check workspace.HouseInteriors for the green exit door touch part
-    local interiors = workspace:FindFirstChild("HouseInteriors")
-    if interiors and #interiors:GetChildren() > 0 then
-        inHouse = true
-        StatusText.Text = "scheduler: exiting house to main map..."
-        for _, obj in ipairs(interiors:GetDescendants()) do
-            if obj:IsA("BasePart") and (obj.Name:lower():find("exit") or obj.Name:lower():find("door") or obj.Name:lower():find("touch")) then
-                if obj:FindFirstChildOfClass("TouchTransmitter") then
-                    root.CFrame = obj.CFrame
-                    task.wait(1.2)
+        if root then
+            for _, obj in ipairs(interiors:GetDescendants()) do
+                if obj:IsA("BasePart") and (obj.Name:lower():find("exit") or obj.Name:lower():find("door")) then
+                    instaTp(obj.Position, 2)
                     break
                 end
             end
         end
-    end
-
-    return not inHouse
+    end)
 end
 
--- Find the Frozen Lake / River area when far away
-local function goToFrozenLake()
-    local root = getCharParts()
-    if not root then return end
-
-    -- Look for any gingerbread or ice rink part on the main map to anchor to the lake
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("BasePart") then
-            local n = obj.Name:lower()
-            if n:find("gingerbread") or n:find("ice_rink") or n:find("frozen") or n:find("winter") then
-                if obj.Position.Y > -50 and obj.Position.Y < 300 then
-                    StatusText.Text = "scheduler: teleporting to frozen lake..."
-                    root.AssemblyLinearVelocity = Vector3.zero
-                    root.CFrame = obj.CFrame + Vector3.new(0, 4, 0)
-                    task.wait(0.4)
-                    return
-                end
-            end
-        end
-    end
-end
-
--- Anti-fall Noclip + Zero-Gravity Stabilization Loop
+-- Keep character parts non-collidable during active farm/minigame without locking humanoid physics
 RunService.Stepped:Connect(function()
-    local active = getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics
-    if not active then return end
-
+    if not (getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics) then
+        return
+    end
     pcall(function()
-        local root, hum = getCharParts()
-        if root and hum then
-            -- PlatformStand disables Roblox gravity & falling physics while tweening so you never sink under the map
-            hum.PlatformStand = true
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-
-            -- Void recovery guard: if ever below Y = -20, snap back up immediately
-            if root.Position.Y < -20 then
-                root.CFrame = CFrame.new(root.Position.X, 35, root.Position.Z)
-            end
-        end
-
-        local char = LocalPlayer.Character
+        local char, root = getCharParts()
         if char then
             for _, part in ipairs(char:GetDescendants()) do
                 if part:IsA("BasePart") then
@@ -396,59 +324,53 @@ RunService.Stepped:Connect(function()
                 end
             end
         end
+        if root and root.Position.Y < -35 then
+            instaTp(Vector3.new(root.Position.X, 15, root.Position.Z), 0)
+        end
     end)
 end)
 
 -- ==========================================
--- LOOP 1: GINGERBREAD AUTOFARM (LAKE & DROPS)
+-- LOOP 1: INSTA-TP GINGERBREAD AUTOFARM
 -- ==========================================
 task.spawn(function()
     while true do
         if getgenv().FaerumeHub.AutofarmGingerbread and not getgenv().FaerumeHub.AutoWinMimics then
-            if ensureOnMainMap() then
-                local root = getCharParts()
-                local nodes = {}
+            tryExitHouseIfInside()
+            local _, root = getCharParts()
+            local nodes = {}
 
-                pcall(function()
-                    for _, obj in ipairs(workspace:GetDescendants()) do
-                        if obj:IsA("BasePart") or obj:IsA("Model") then
-                            local n = obj.Name:lower()
-                            if n:find("gingerbread") or n:find("ginger") or n:find("treat") then
-                                local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
-                                if p and p:IsA("BasePart") and p.Parent and p.Transparency < 0.95 and p.Position.Y > -25 then
-                                    table.insert(nodes, p)
-                                end
+            pcall(function()
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    if obj:IsA("BasePart") or obj:IsA("Model") then
+                        local n = obj.Name:lower()
+                        if n:find("gingerbread") or n:find("ginger") or n:find("treat") then
+                            local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
+                            if p and p:IsA("BasePart") and p.Parent and p.Transparency < 0.95 then
+                                table.insert(nodes, p)
                             end
                         end
                     end
+                end
+            end)
+
+            if root and #nodes > 0 then
+                table.sort(nodes, function(a, b)
+                    if not a.Parent then return false end
+                    if not b.Parent then return true end
+                    return (root.Position - a.Position).Magnitude < (root.Position - b.Position).Magnitude
                 end)
 
-                if root and #nodes == 0 then
-                    goToFrozenLake()
-                elseif root and #nodes > 0 then
-                    table.sort(nodes, function(a, b)
-                        if not a.Parent then return false end
-                        if not b.Parent then return true end
-                        return (root.Position - a.Position).Magnitude < (root.Position - b.Position).Magnitude
-                    end)
-
-                    -- If closest gingerbread is far away (e.g. you just spawned in town), teleport directly to the lake edge first
-                    if (root.Position - nodes[1].Position).Magnitude > 250 then
-                        StatusText.Text = "scheduler: teleporting to lake..."
-                        root.AssemblyLinearVelocity = Vector3.zero
-                        root.CFrame = nodes[1].CFrame + Vector3.new(0, 3, 0)
-                        task.wait(0.35)
-                    end
-
-                    for i, node in ipairs(nodes) do
-                        if not getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics then break end
-                        if node and node.Parent and node.Transparency < 0.95 then
-                            StatusText.Text = string.format("scheduler: gingerbread [%d / %d]", i, #nodes)
-                            smoothMoveTo(node.CFrame)
-                            task.wait(getgenv().FaerumeHub.StepDelay)
-                        end
+                for i, node in ipairs(nodes) do
+                    if not getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics then break end
+                    if node and node.Parent and node.Transparency < 0.95 then
+                        StatusText.Text = string.format("scheduler: insta-tp gingerbread [%d / %d]", i, #nodes)
+                        instaTp(node.Position, 2.2)
+                        task.wait(getgenv().FaerumeHub.TpDelay)
                     end
                 end
+            elseif root then
+                StatusText.Text = "scheduler: scanning gingerbread spawns..."
             end
         end
         task.wait(getgenv().FaerumeHub.ScanInterval)
@@ -456,78 +378,68 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- LOOP 2: AUTO-WIN MISTLETOE MIMICS
+-- LOOP 2: INSTA-TP MISTLETOE MIMICS
 -- ==========================================
 task.spawn(function()
     while true do
         if getgenv().FaerumeHub.AutoWinMimics then
-            if ensureOnMainMap() then
-                pcall(function()
-                    local root = getCharParts()
-                    local char = LocalPlayer.Character
-                    if not root or not char then return end
+            tryExitHouseIfInside()
+            pcall(function()
+                local char, root = getCharParts()
+                if not char or not root then return end
 
-                    local candyCane = char:FindFirstChildWhichIsA("Tool")
-                    if candyCane and candyCane.Name:lower():find("candy") then
-                        StatusText.Text = "scheduler: mimics [seeker hunt]"
-                        for _, plr in ipairs(Players:GetPlayers()) do
-                            if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-                                local tRoot = plr.Character.HumanoidRootPart
-                                if (root.Position - tRoot.Position).Magnitude < 220 then
-                                    smoothMoveTo(tRoot.CFrame * CFrame.new(0, 0, 2.5))
-                                    candyCane:Activate()
-                                    task.wait(0.15)
-                                end
-                            end
-                        end
-                        for _, obj in ipairs(workspace:GetDescendants()) do
-                            if obj:IsA("Model") and (obj.Name:lower():find("mimic") or obj.Name:lower():find("decoy")) then
-                                local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
-                                if p and (root.Position - p.Position).Magnitude < 220 then
-                                    smoothMoveTo(p.CFrame * CFrame.new(0, 0, 2.5))
-                                    candyCane:Activate()
-                                    task.wait(0.15)
-                                end
-                            end
-                        end
-                    else
-                        -- Find Mistletoe Mimics Toy Store lobby portal / queue circle
-                        local targetRing = nil
-                        for _, obj in ipairs(workspace:GetDescendants()) do
-                            local n = obj.Name:lower()
-                            if (n:find("mistletoe") or n:find("mimic") or n:find("toyshop") or n:find("toy_shop")) then
-                                local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
-                                if p and p:IsA("BasePart") and p.Position.Y > -25 then
-                                    if n:find("ring") or n:find("join") or n:find("queue") or n:find("portal") or n:find("pad") then
-                                        targetRing = p
-                                        break
-                                    elseif not targetRing then
-                                        targetRing = p
-                                    end
-                                end
-                            end
-                        end
-
-                        if targetRing then
-                            local distToRing = (root.Position - targetRing.Position).Magnitude
-                            if distToRing > 180 then
-                                StatusText.Text = "scheduler: teleporting to mistletoe mimics..."
-                                root.AssemblyLinearVelocity = Vector3.zero
-                                root.CFrame = targetRing.CFrame + Vector3.new(0, 3.5, 0)
-                                task.wait(0.4)
-                            elseif distToRing > 8 then
-                                StatusText.Text = "scheduler: stepping into mimics queue..."
-                                smoothMoveTo(targetRing.CFrame)
-                            else
-                                StatusText.Text = "scheduler: mimics [in queue / hider safe]"
-                            end
-                        else
-                            StatusText.Text = "scheduler: searching for mimics portal..."
+                local candyCane = char:FindFirstChildWhichIsA("Tool")
+                if candyCane and candyCane.Name:lower():find("candy") then
+                    StatusText.Text = "scheduler: mimics [seeker insta-tp]"
+                    for _, plr in ipairs(Players:GetPlayers()) do
+                        if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+                            local tRoot = plr.Character.HumanoidRootPart
+                            instaTp(tRoot.Position + tRoot.CFrame.LookVector * -2.5, 1.5)
+                            candyCane:Activate()
+                            task.wait(0.12)
                         end
                     end
-                end)
-            end
+                    for _, obj in ipairs(workspace:GetDescendants()) do
+                        if obj:IsA("Model") and (obj.Name:lower():find("mimic") or obj.Name:lower():find("decoy")) then
+                            local p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+                            if p then
+                                instaTp(p.Position, 1.5)
+                                candyCane:Activate()
+                                task.wait(0.12)
+                            end
+                        end
+                    end
+                else
+                    local targetRing = nil
+                    for _, obj in ipairs(workspace:GetDescendants()) do
+                        local n = obj.Name:lower()
+                        if n:find("mistletoe") or n:find("mimic") or n:find("toyshop") or n:find("toy_shop") then
+                            local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
+                            if p and p:IsA("BasePart") then
+                                if n:find("ring") or n:find("join") or n:find("queue") or n:find("portal") then
+                                    targetRing = p
+                                    break
+                                elseif not targetRing then
+                                    targetRing = p
+                                end
+                            end
+                        end
+                    end
+
+                    if targetRing then
+                        local dist = (root.Position - targetRing.Position).Magnitude
+                        if dist > 8 then
+                            StatusText.Text = "scheduler: insta-tp to mistletoe mimics..."
+                            instaTp(targetRing.Position, 2.8)
+                        else
+                            StatusText.Text = "scheduler: mimics [ready / in round]"
+                        end
+                    else
+                        StatusText.Text = "scheduler: locating mistletoe mimics..."
+                    end
+                end
+            end)
         end
-        task.wait(0.35)
+        task.wait(0.3)
     end
 end)
