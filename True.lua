@@ -1,182 +1,243 @@
--- language: Luau, file: attach_to_existing_gui.lua, runtime: Roblox Luau (Client / Existing GUI), target: Adopt Me Christmas 2026 (Existing ScreenGui/Frame)
--- *Mounts Auto Win Mistletoe Mimics and Autofarm Gingerbreads buttons inside an existing GUI container instead of executor CoreGui*
+-- language: Luau, file: attach_to_existing_gui_arceus.lua, runtime: Roblox Luau (Mobile Executor / Arceus X), target: Adopt Me Christmas (Existing ScreenGui/Frame)
+-- *Tunes GUI hitboxes, environment fallbacks, prompt triggers, and scan pacing for mobile executors like Arceus X*
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 
-getgenv().FaerumeHub = getgenv().FaerumeHub or {
-	AutofarmGingerbread = false,
-	AutoWinMimics = false,
-	ScanInterval = 0.75,
-	TpDelay = 0.14
-}
+local function getEnvTable(): { [string]: any }
+	local envFn = (typeof(getgenv) == "function") and getgenv or nil
+	local rootEnv = envFn and envFn() or _G
+	rootEnv.FaerumeHub = rootEnv.FaerumeHub or {
+		AutofarmGingerbread = false,
+		AutoWinMimics = false,
+		ScanInterval = 1.15,
+		TpDelay = 0.18,
+		MaxReachDistance = 2600
+	}
+	return rootEnv.FaerumeHub
+end
 
--- Locate an existing Frame/ScreenGui in PlayerGui (or create a clean container inside PlayerGui if none is named)
-local function resolveTargetContainer()
+local HUB = getEnvTable()
+
+local function safeFirePrompt(prompt: ProximityPrompt)
+	if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then
+		return
+	end
+	if typeof(fireproximityprompt) == "function" then
+		pcall(fireproximityprompt, prompt)
+		return
+	end
+	pcall(function()
+		prompt:InputHoldBegin()
+		task.wait(math.clamp(prompt.HoldDuration, 0.02, 0.25))
+		prompt:InputHoldEnd()
+	end)
+end
+
+local function findExistingContainer(): Frame?
 	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 	for _, gui in ipairs(playerGui:GetChildren()) do
-		if gui:IsA("ScreenGui") and gui.Name ~= "FaerumeHubWinter2026" then
-			local main = gui:FindFirstChild("MainFrame") or gui:FindFirstChild("Frame") or gui:FindFirstChildWhichIsA("Frame")
-			if main then
-				return main
+		if gui:IsA("ScreenGui") and gui.Name ~= "FaerumeCustomGUI" and gui.Name ~= "FaerumeHubWinter2026" then
+			for _, obj in ipairs(gui:GetDescendants()) do
+				if obj:IsA("Frame") and obj.Visible then
+					local sz = obj.AbsoluteSize
+					if sz.X >= 140 and sz.Y >= 80 then
+						return obj
+					end
+				end
 			end
 		end
 	end
+	return nil
+end
 
-	local fallbackGui = playerGui:FindFirstChild("FaerumeCustomGUI")
-	if not fallbackGui then
-		fallbackGui = Instance.new("ScreenGui")
-		fallbackGui.Name = "FaerumeCustomGUI"
-		fallbackGui.ResetOnSpawn = false
-		fallbackGui.Parent = playerGui
+local function createHostFrame(parentInstance: Instance, name: string, pos: UDim2, draggable: boolean): Frame
+	local existing = parentInstance:FindFirstChild(name) :: Frame?
+	if existing and existing:IsA("Frame") then
+		return existing
 	end
 
-	local host = fallbackGui:FindFirstChild("ButtonsHost")
-	if not host then
-		host = Instance.new("Frame")
-		host.Name = "ButtonsHost"
-		host.Size = UDim2.new(0, 320, 0, 110)
-		host.Position = UDim2.new(0.5, -160, 0.5, -55)
-		host.BackgroundColor3 = Color3.fromRGB(24, 27, 32)
-		host.BorderSizePixel = 0
-		host.Parent = fallbackGui
-	end
+	local host = Instance.new("Frame")
+	host.Name = name
+	host.Size = UDim2.fromOffset(316, 128)
+	host.Position = pos
+	host.BackgroundColor3 = Color3.fromRGB(24, 27, 32)
+	host.BackgroundTransparency = 0.08
+	host.BorderSizePixel = 0
+	host.Active = true
+	host.Draggable = draggable
+	host.Parent = parentInstance
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = host
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 8)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = host
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 8)
+	pad.PaddingBottom = UDim.new(0, 8)
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 8)
+	pad.Parent = host
+
 	return host
 end
 
-local function createButton(parent, yPos, textOff, textOn, onToggle)
-	local button = Instance.new("TextButton")
-	button.Name = textOff:gsub("%s+", "_")
-	button.Size = UDim2.new(1, -16, 0, 42)
-	button.Position = UDim2.new(0, 8, 0, yPos)
-	button.BackgroundColor3 = Color3.fromRGB(52, 58, 68)
-	button.TextColor3 = Color3.fromRGB(240, 244, 250)
-	button.Font = Enum.Font.GothamBold
-	button.TextSize = 13
-	button.Text = textOff .. " [OFF]"
-	button.Parent = parent
+local function mountHost(): Frame
+	local existing = findExistingContainer()
+	if existing then
+		return createHostFrame(existing, "FaerumeMountedHost", UDim2.new(0.5, -158, 0.1, 0), false)
+	end
 
-	local active = false
-	button.MouseButton1Click:Connect(function()
-		active = not active
-		button.Text = (active and textOn .. " [ON]" or textOff .. " [OFF]")
-		button.BackgroundColor3 = active and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(52, 58, 68)
-		onToggle(active)
-	end)
-	return button
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+	local guiName = "FaerumeCustomGUI"
+	local screenGui = playerGui:FindFirstChild(guiName) :: ScreenGui?
+	if not screenGui then
+		screenGui = Instance.new("ScreenGui")
+		screenGui.Name = guiName
+		screenGui.ResetOnSpawn = false
+		screenGui.IgnoreGuiInset = true
+		screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		screenGui.DisplayOrder = 100
+		screenGui.Parent = playerGui
+	end
+
+	return createHostFrame(screenGui, "ButtonsHost", UDim2.new(0.5, -158, 0.45, -64), true)
 end
 
-local function getCharParts()
+local function makeToggle(parent: GuiObject, order: number, text: string, callback: (boolean) -> ()): TextButton
+	local btn = Instance.new("TextButton")
+	btn.Name = "Toggle_" .. order
+	btn.LayoutOrder = order
+	btn.Size = UDim2.new(1, 0, 0, 50)
+	btn.BackgroundColor3 = Color3.fromRGB(52, 58, 68)
+	btn.TextColor3 = Color3.fromRGB(240, 244, 250)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 14
+	btn.TextWrapped = true
+	btn.AutoButtonColor = true
+	btn.Text = text .. " [OFF]"
+	btn.Parent = parent
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = btn
+
+	local state = false
+	btn.MouseButton1Click:Connect(function()
+		state = not state
+		btn.Text = text .. (state and " [ON]" or " [OFF]")
+		btn.BackgroundColor3 = state and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(52, 58, 68)
+		callback(state)
+	end)
+
+	return btn
+end
+
+local function getRig(): (Model?, BasePart?, Humanoid?)
 	local char = LocalPlayer.Character
-	if not char then return nil, nil, nil end
-	return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+	if not char or not char.Parent then
+		return nil, nil, nil
+	end
+	local root = char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum or hum.Health <= 0 then
+		return nil, nil, nil
+	end
+	return char, root, hum
 end
 
-local function instaTp(targetPos, yOffset)
-	local char, root, hum = getCharParts()
-	if not char or not root then return end
-	local finalPos = Vector3.new(targetPos.X, targetPos.Y + (yOffset or 2.2), targetPos.Z)
+local function getPart(obj: Instance): BasePart?
+	if obj:IsA("BasePart") then
+		return obj
+	end
+	if obj:IsA("Model") then
+		if obj.PrimaryPart and obj.PrimaryPart:IsA("BasePart") then
+			return obj.PrimaryPart
+		end
+		return obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local function findPrompt(part: BasePart): ProximityPrompt?
+	local p = part:FindFirstChildOfClass("ProximityPrompt")
+	if p then
+		return p
+	end
+	if part.Parent then
+		return part.Parent:FindFirstChildOfClass("ProximityPrompt")
+	end
+	return nil
+end
+
+local function isActive(part: BasePart): boolean
+	if not part.Parent or not part:IsDescendantOf(Workspace) or part.Transparency >= 0.95 then
+		return false
+	end
+	local prompt = findPrompt(part)
+	if prompt and not prompt.Enabled then
+		return false
+	end
+	return true
+end
+
+local function touchPrompt(part: BasePart)
+	local prompt = findPrompt(part)
+	if prompt and prompt.Enabled then
+		safeFirePrompt(prompt)
+	end
+end
+
+local function moveTo(pos: Vector3, yOff: number)
+	local char, root, hum = getRig()
+	if not char or not root or not hum then
+		return
+	end
+	local target = Vector3.new(pos.X, pos.Y + yOff, pos.Z)
 	pcall(function()
-		if hum and hum.Sit then hum.Sit = false end
+		if hum.Sit then
+			hum.Sit = false
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
-		char:PivotTo(CFrame.new(finalPos))
+		char:PivotTo(CFrame.new(target))
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
 	end)
 end
 
-local hostFrame = resolveTargetContainer()
-
-createButton(hostFrame, 8, "Autofarm Gingerbreads", "Autofarm Gingerbreads", function(state)
-	getgenv().FaerumeHub.AutofarmGingerbread = state
-end)
-
-createButton(hostFrame, 58, "Auto Win Mistletoe Mimics", "Auto Win Mistletoe Mimics", function(state)
-	getgenv().FaerumeHub.AutoWinMimics = state
-end)
-
-RunService.Stepped:Connect(function()
-	if not (getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics) then return end
-	pcall(function()
-		local char = LocalPlayer.Character
-		if char then
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") then
-					part.CanCollide = false
+local function scanGingerbreads(origin: Vector3): { BasePart }
+	local list: { BasePart } = {}
+	local seen: { [BasePart]: boolean } = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("BasePart") or obj:IsA("Model") then
+			local lower = obj.Name:lower()
+			if lower:find("gingerbread", 1, true) or lower:find("ginger", 1, true) then
+				local part = getPart(obj)
+				if part and not seen[part] and isActive(part) and (part.Position - origin).Magnitude <= HUB.MaxReachDistance then
+					seen[part] = true
+					table.insert(list, part)
 				end
 			end
 		end
+	end
+	table.sort(list, function(a, b)
+		return (a.Position - origin).Magnitude < (b.Position - origin).Magnitude
 	end)
-end)
+	return list
+end
 
-task.spawn(function()
-	while true do
-		if getgenv().FaerumeHub.AutofarmGingerbread and not getgenv().FaerumeHub.AutoWinMimics then
-			local _, root = getCharParts()
-			local nodes = {}
-			pcall(function()
-				for _, obj in ipairs(workspace:GetDescendants()) do
-					if obj:IsA("BasePart") or obj:IsA("Model") then
-						local n = obj.Name:lower()
-						if n:find("gingerbread") or n:find("ginger") or n:find("treat") then
-							local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
-							if p and p:IsA("BasePart") and p.Parent and p.Transparency < 0.95 then
-								table.insert(nodes, p)
-							end
-						end
-					end
-				end
-			end)
-			if root and #nodes > 0 then
-				table.sort(nodes, function(a, b)
-					return (root.Position - a.Position).Magnitude < (root.Position - b.Position).Magnitude
-				end)
-				for _, node in ipairs(nodes) do
-					if not getgenv().FaerumeHub.AutofarmGingerbread or getgenv().FaerumeHub.AutoWinMimics then break end
-					if node and node.Parent and node.Transparency < 0.95 then
-						instaTp(node.Position, 2.2)
-						task.wait(getgenv().FaerumeHub.TpDelay)
-					end
-				end
-			end
-		end
-		task.wait(getgenv().FaerumeHub.ScanInterval)
-	end
-end)
-
-task.spawn(function()
-	while true do
-		if getgenv().FaerumeHub.AutoWinMimics then
-			pcall(function()
-				local char, root = getCharParts()
-				if not char or not root then return end
-				local candyCane = char:FindFirstChildWhichIsA("Tool")
-				if candyCane and candyCane.Name:lower():find("candy") then
-					for _, plr in ipairs(Players:GetPlayers()) do
-						if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-							local tRoot = plr.Character.HumanoidRootPart
-							instaTp(tRoot.Position + tRoot.CFrame.LookVector * -2.5, 1.5)
-							candyCane:Activate()
-							task.wait(0.12)
-						end
-					end
-				else
-					for _, obj in ipairs(workspace:GetDescendants()) do
-						local n = obj.Name:lower()
-						if (n:find("mistletoe") or n:find("mimic") or n:find("toyshop")) and (n:find("ring") or n:find("join") or n:find("queue") or n:find("portal")) then
-							local p = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")) or obj
-							if p and p:IsA("BasePart") and (root.Position - p.Position).Magnitude > 8 then
-								instaTp(p.Position, 2.8)
-								break
-							end
-						end
-					end
-				end
-			end)
-		end
-		task.wait(0.3)
-	end
-end)
+local function findMimicTarget(origin: Vector3): BasePart?
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("Model") or obj:IsA("BasePart") then
+			local lower = obj.Name:lower()
+			if lower:find("mimic", 1,
